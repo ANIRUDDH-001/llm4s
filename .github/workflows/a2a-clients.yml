@@ -10,18 +10,8 @@ name: A2A clients
 # red run means that llm4s changed. npm runs no install scripts, and pip installs wheels only.
 
 on:
-  schedule:
-    - cron: "41 3 * * *"  # 03:41 UTC every day
-  pull_request:
-    paths:
-      - modules/agent-a2a/src/main/**
-      - modules/deploy-service/a2a-clients/**
-      - modules/deploy-service/src/main/scala/org/llm4s/deploy/A2aRoutes.scala
-      - modules/deploy-service/src/main/scala/org/llm4s/deploy/SseStream.scala
-      - modules/deploy-service/src/test/scala/org/llm4s/deploy/A2aClientsServer.scala
-      - modules/deploy-service/src/test/scala/org/llm4s/deploy/A2aServersCheck.scala
-      - .github/workflows/a2a-clients.yml
-  workflow_dispatch:
+  push:
+    branches: [exp-a2a-reverse]
 
 permissions:
   contents: read
