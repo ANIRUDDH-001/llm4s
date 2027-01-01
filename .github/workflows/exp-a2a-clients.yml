@@ -1,0 +1,80 @@
+name: exp A2A clients, broken on purpose
+on:
+  push:
+    branches: [exp-a2a-clients]
+permissions:
+  contents: read
+jobs:
+  case:
+    name: ${{ matrix.case.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - { name: none, file: '', from: '', to: '' }
+          - { name: completed-state, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: '"TASK_STATE_COMPLETED"', to: '"TASK_STATE_COMPLETE"' }
+          - { name: input-required-state, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: '"TASK_STATE_INPUT_REQUIRED"', to: '"TASK_STATE_INPUT_REQ"' }
+          - { name: canceled-state, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: '"TASK_STATE_CANCELED"', to: '"TASK_STATE_CANCELLED"' }
+          - { name: status-update-name, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: 'ujson.Obj("statusUpdate" ->', to: 'ujson.Obj("status_update_" ->' }
+          - { name: artifact-update-name, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: '"artifactUpdate" ->', to: '"artifact" ->' }
+          - { name: text-part-name, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: 'ujson.Obj("text" -> value)', to: 'ujson.Obj("content" -> value)' }
+          - { name: jsonrpc-version, file: 'modules/agent-a2a/src/main/scala/org/llm4s/agent/a2a/Wire.scala', from: 'val Version = "2.0"', to: 'val Version = "1.0"' }
+    env:
+      SERVER: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Break the wire format
+        if: matrix.case.file != ''
+        env:
+          FILE: ${{ matrix.case.file }}
+          FROM: ${{ matrix.case.from }}
+          TO: ${{ matrix.case.to }}
+        run: |
+          python3 - <<'E'
+          import os
+          p, a, b = os.environ['FILE'], os.environ['FROM'], os.environ['TO']
+          s = open(p, encoding='utf-8').read()
+          assert s.count(a) == 1
+          open(p, 'w', encoding='utf-8').write(s.replace(a, b))
+          E
+          git diff
+
+      - name: Set up the build
+        uses: ./.github/actions/setup-build
+
+      - name: Install the clients
+        working-directory: modules/deploy-service/a2a-clients
+        run: |
+          (cd js && npm ci --ignore-scripts --no-audit --no-fund)
+          python3 -m venv "$RUNNER_TEMP/adk"
+          "$RUNNER_TEMP/adk/bin/pip" install --quiet --require-hashes --only-binary :all: -r adk/requirements.txt
+
+      - name: Compile the server
+        run: scripts/retry-on-transient-network.sh sbt deployService/Test/compile
+
+      - name: Start the server
+        id: server
+        run: |
+          sbt "deployService/Test/runMain org.llm4s.deploy.A2aClientsServer 8080" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          for _ in $(seq 1 90); do
+            if curl -sf -o /dev/null "$SERVER/.well-known/agent-card.json"; then exit 0; fi
+            kill -0 "$server" 2>/dev/null || break
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/server.log"
+          echo "::error::The A2A server did not start"
+          exit 1
+
+      - name: Both clients, green when they notice the break
+        working-directory: modules/deploy-service/a2a-clients
+        env:
+          CASE: ${{ matrix.case.name }}
+        run: |
+          js=0; (cd js && timeout 120 node check.mjs "$SERVER") || js=$?
+          adk=0; (cd adk && timeout 120 "$RUNNER_TEMP/adk/bin/python" check.py "$SERVER" 2>/dev/null) || adk=$?
+          echo "RESULT $CASE js=$js adk=$adk"
+          if [ "$CASE" = none ]; then [ "$js" = 0 ] && [ "$adk" = 0 ]; else [ "$js" != 0 ] || [ "$adk" != 0 ]; fi
