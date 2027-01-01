@@ -82,4 +82,4 @@ jobs:
 
       - name: Server logs
         if: failure()
-        run: tail -n 200 "$RUNNER_TEMP"/*.log
+        run: tail -n 200 "$RUNNER_TEMP"/*.log || true  # none yet when the build failed
