@@ -386,10 +386,11 @@ sbt testMcpReference
 
 The A2A server's own specs write both sides of the protocol, so a misreading that both sides share passes them.
 `.github/workflows/a2a-clients.yml` runs the A2A JavaScript SDK and Google ADK against the example service's A2A routes,
-over a scripted agent: no model and no key. It needs npm and PyPI, so it runs every night, on the pull requests that
+over a scripted agent: no model and no key. Then it runs llm4s's `A2aClient` against agents served by the same two
+(`A2aServersCheck`). It needs npm and PyPI, so it runs every night, on the pull requests that
 change the A2A code and on manual `workflow_dispatch`, and it is not one of the tiers above. Both clients are pinned with
-their whole dependency trees in `modules/deploy-service/a2a-clients/`; `A2aClientsServer`'s ScalaDoc has the commands to
-run them locally.
+their whole dependency trees in `modules/deploy-service/a2a-clients/`; the ScalaDoc of `A2aClientsServer` and
+`A2aServersCheck` has the commands to run them locally.
 
 ---
 

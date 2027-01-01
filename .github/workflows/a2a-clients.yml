@@ -2,6 +2,7 @@ name: A2A clients
 
 # Runs two A2A clients llm4s did not write, the A2A JavaScript SDK and Google ADK, against the example service's A2A
 # endpoint over a scripted agent (A2aClientsServer, #2450): answers, streams, a silent tool, questions, failures, cancel.
+# Then the other direction: llm4s's own client (A2aServersCheck) against scripted agents served by the same two.
 # The module's own specs write both sides of the protocol, so a misreading both sides share would pass them. No model and
 # no API key. It needs npm and PyPI, so it runs nightly and when the A2A code changes, not on every pull request.
 #
@@ -18,6 +19,7 @@ on:
       - modules/deploy-service/src/main/scala/org/llm4s/deploy/A2aRoutes.scala
       - modules/deploy-service/src/main/scala/org/llm4s/deploy/SseStream.scala
       - modules/deploy-service/src/test/scala/org/llm4s/deploy/A2aClientsServer.scala
+      - modules/deploy-service/src/test/scala/org/llm4s/deploy/A2aServersCheck.scala
       - .github/workflows/a2a-clients.yml
   workflow_dispatch:
 
@@ -30,7 +32,7 @@ concurrency:
 
 jobs:
   clients:
-    name: JavaScript SDK and Google ADK against the A2A server
+    name: JavaScript SDK and Google ADK, both directions
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -75,6 +77,19 @@ jobs:
         working-directory: modules/deploy-service/a2a-clients/adk
         run: '"$RUNNER_TEMP/adk/bin/python" check.py "$SERVER"'
 
-      - name: Server log
+      - name: llm4s's client against both
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        working-directory: modules/deploy-service/a2a-clients
+        run: |
+          node js/server.mjs 9981 > "$RUNNER_TEMP/js.log" 2>&1 &
+          node js/server.mjs 9982 whole > "$RUNNER_TEMP/js-whole.log" 2>&1 &
+          "$RUNNER_TEMP/adk/bin/python" adk/server.py 9983 > "$RUNNER_TEMP/adk.log" 2>&1 &
+          for port in 9981 9982 9983; do
+            curl -sf -o /dev/null --retry 60 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/.well-known/agent-card.json"
+          done
+          cd "$GITHUB_WORKSPACE"
+          sbt "deployService/Test/runMain org.llm4s.deploy.A2aServersCheck js=http://127.0.0.1:9981 js-whole=http://127.0.0.1:9982 adk=http://127.0.0.1:9983"
+
+      - name: Server logs
         if: failure()
-        run: cat "$RUNNER_TEMP/server.log"
+        run: tail -n 200 "$RUNNER_TEMP"/*.log
