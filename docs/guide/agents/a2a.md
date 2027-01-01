@@ -363,6 +363,56 @@ failure or a cancellation, or a retrying wrapper. The message is then sent again
 call's `idempotencyKey`. Only a remote agent that checks the id notices the repeat, and A2A does not require it to. Keep
 that in mind for an agent that does something which must not happen twice, such as a refund.
 
+## Try it: an agent from another framework
+
+The remote agent does not have to be an llm4s one. This is a [Google ADK](https://google.github.io/adk-docs/) agent in
+Python, scripted so that it needs no model and no key. Save it as `orders.py`:
+
+```python
+import uvicorn
+from google.adk.a2a.utils.agent_to_a2a import to_a2a
+from google.adk.agents.base_agent import BaseAgent
+from google.adk.events.event import Event
+from google.genai import types
+
+
+class Orders(BaseAgent):
+    async def _run_async_impl(self, ctx):
+        question = ctx.user_content.parts[0].text
+        answer = "Order 17 is on its way." if "17" in question else "I do not know that order."
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            content=types.Content(role="model", parts=[types.Part(text=answer)]),
+        )
+
+
+app = to_a2a(Orders(name="orders", description="Knows the orders"), host="127.0.0.1", port=8001)
+uvicorn.run(app, host="127.0.0.1", port=8001)
+```
+
+```bash
+python3 -m venv venv
+venv/bin/pip install "google-adk[a2a]==2.17.1"    # venv\Scripts\pip on Windows
+venv/bin/python orders.py
+```
+
+Then call it from Scala, with `llm4s-agent-a2a` on the class path:
+
+```scala
+import org.llm4s.agent.a2a._
+import org.llm4s.http.Llm4sHttpClient
+
+@main def askOrders(): Unit =
+  val answer = A2aClient
+    .connect("http://127.0.0.1:8001", Llm4sHttpClient.create())
+    .flatMap(_.send("Where is order 17?"))
+  println(answer.fold(_.message, _.text)) // Order 17 is on its way.
+```
+
+Plain `http` is allowed here because the host is a loopback one. Pass the same client to `A2aTool` to let your own agent's
+model ask it.
+
 ## Not yet supported
 
 This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). Push notifications, the extended card,
