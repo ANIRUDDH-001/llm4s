@@ -1,0 +1,31 @@
+name: a2a tool questions
+on:
+  push:
+    branches: [exp-a2a-b4b]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: format and module tests
+            run: sbt scalafmtCheckAll "agentA2a/scalafixAll --check" agentA2a/testFull
+          - name: examples in the guide
+            run: sbt samples/Test/compile
+          - name: against the Python SDK
+            run: |
+              python3 -m venv "$RUNNER_TEMP/v"
+              "$RUNNER_TEMP/v/bin/pip" install -q "a2a-sdk[http-server]==1.4.1" uvicorn starlette
+              "$RUNNER_TEMP/v/bin/python" exp/sdk_server.py 9973 stream &
+              "$RUNNER_TEMP/v/bin/python" exp/sdk_server.py 9974 whole &
+              cp exp/LiveToolSpec.scala modules/agent-a2a/src/test/scala/org/llm4s/agent/a2a/
+              sbt "agentA2a/testOnly org.llm4s.agent.a2a.LiveToolSpec"
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-build
+      - run: ${{ matrix.run }}

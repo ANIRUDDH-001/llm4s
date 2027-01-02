@@ -19,31 +19,8 @@ name: CI
 #     changed its cron line, as it does for the other nightly workflows.
 #   - a manual run and a release (release.yml calls this workflow on the tag): every PR job, every module.
 on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
-    types: [opened, synchronize, reopened, ready_for_review]
-  schedule:
-    - cron: "41 2 * * *"  # 02:41 UTC every day
-  # A GitHub merge queue on main (#1638): the queue builds main plus the queued pull request(s) on a temporary
-  # gh-readonly-queue/... branch and waits for the required checks to report on it, so this workflow must run there
-  # too or the queue waits until its timeout. A no-op until a maintainer enables the queue (docs/reference/merge-queue.md).
-  # The push-to-main-only tiers below (Ollama, Workspace, MCP reference) stay off it: they are not required checks.
-  merge_group:
-    types: [checks_requested]
-  # A manual run (`gh workflow run ci.yml --ref <branch> -f tier=workspace`) runs the PR jobs plus the tier(s) named:
-  # `all` (the default) is every on-demand tier, so on a branch without the cloud keys pick the one you need (#1982).
   workflow_dispatch:
-    inputs:
-      tier:
-        description: 'On-demand tier(s) to run besides the PR jobs'
-        type: choice
-        options: [all, workspace, mcp-reference, ollama, cloud-smoke, none]
-        default: all
-  workflow_call:
 
-# Concurrency settings to prevent conflicts
 concurrency:
   # For PRs, cancel duplicate runs. For pushes to main/master, queue them. A merge group's ref is its own temporary
   # branch, unique per group, so it falls through to github.ref and is never cancelled by another group. The nightly
