@@ -313,9 +313,44 @@ conversation.
 | The remote task | What `send` and `stream` return |
 |---|---|
 | completes, or the agent replies with a plain message | `A2aAnswer`, its `text` the artifacts' text; parts that are not text are named in `otherParts` |
-| asks for input | `A2aAnswer` in the state `InputRequired`, the question as its `text`, with the task's id |
-| fails, is canceled or refused, or waits for a sign-in | `Left(A2aError.NotCompleted)`, with the state and the agent's reason |
+| asks for input | `A2aAnswer` in the state `InputRequired`, with the `question` |
+| waits for a sign-in | `Left(A2aError.SignInRequired)`, with the agent's instructions |
+| fails, is canceled or refused | `Left(A2aError.NotCompleted)`, with the state and the agent's reason |
 | breaks off, or is silent for `idleTimeout` | the client asks once with `GetTask`: the answer if there is one, else `Left(A2aError.NoAnswer)` |
+
+### Answer a question
+
+```scala
+import org.llm4s.agent.a2a._
+import org.llm4s.types.Result
+
+def myOrder(client: A2aClient): Result[A2aAnswer] =
+  client.send("Where is my order?").flatMap { reply =>
+    reply.question match
+      case Some(question) => client.answer(question, A2aInput.Text("17"), messageId = Some("order-question-1"))
+      case None           => Right(reply)
+  }
+```
+
+`answer` returns what `send` does, so the agent may ask again. `A2aInput.Data` sends JSON, which an llm4s agent needs for
+an approval: its question lists what it waits for in `data`. An `A2aQuestion` has a `ReadWriter`: store it, and answer it
+later, from another process too. It holds no credential.
+
+- **The same answer twice.** The client looks at the task first, and sends the answer only when that question is still the
+  open one; otherwise it returns the task's next question or its result. Give the same `messageId` each time, and the
+  agent can drop a repeat too. This is best effort, not "exactly once": two calls at the same moment can both send.
+- **The task is gone.** `Left(A2aError.TaskUnavailable)`: the agent has forgotten the task, or does not show it to you. The
+  client does not start it again. A2A has no time limit for a waiting task; to give up on one, call `client.cancel(taskId)`.
+- **Who may answer** is your application's to check. The answer goes out with this client's headers, whoever gave it, and
+  only to the agent that asked.
+
+A sign-in is not a question. Show the person the instructions and whose they are, since another party wrote them; they
+sign in there, not through llm4s. Then `client.signedIn(signIn)` waits for the task. It sends no message, takes no
+credential, and returns `SignInRequired` again when the agent has not seen the sign-in within `requestTimeout`.
+
+`client.await(taskId)` waits for a task you know, after a `NoAnswer` for instance. One `GetTask` that fails, on a reset
+connection for example, ends `await` and `signedIn` with that error. Nothing is lost: the remote task goes on, and you
+can call `await` again.
 
 A call blocks its thread. To give up, interrupt that thread: the client cancels the remote task once it knows its id.
 `client.cancel(taskId)` does the same from any thread. An agent without streaming names its task only at the end, so
@@ -323,9 +358,9 @@ giving up on it drops the connection and no more.
 
 | `A2aClientOptions` | Default | Limits |
 |---|---|---|
-| `requestTimeout` | 10 seconds | the card, `GetTask` and `CancelTask` |
+| `requestTimeout` | 10 seconds | the card, `GetTask` and `CancelTask`; how long `signedIn` waits for the agent to see the sign-in |
 | `idleTimeout` | 1 minute | the silence in a stream; keep it above the server's keep-alive, 15 seconds for many |
-| `callTimeout` | 10 minutes | one message in all |
+| `callTimeout` | 10 minutes | one message in all; one wait for a task |
 | `maxCardBytes`, `maxResponseBytes` | 1 MiB, 16 MiB | what is read of the card, and of one response |
 
 ## Use a remote agent as a tool
@@ -353,8 +388,9 @@ description as instructions. The answer is another party's text too: treat it as
 |---|---|
 | completes | the answer's text, and the names of parts that are not text |
 | fails, is refused, or cannot be reached | an error with the reason, and the run goes on |
-| breaks off, or waits for a sign-in | an error; the remote task is cancelled |
-| asks for input | an error with what it asked; the tool asks to cancel the remote task, and the model can call again with the answer |
+| breaks off | an error; the remote task is cancelled |
+| asks a question | an error with the question; the remote task is cancelled, and the model can call again with the answer |
+| waits for a sign-in, or for an approval of an llm4s agent | an error that says only that somebody else has to decide; the remote task is cancelled |
 
 Cancelling the run cancels the remote task, and so does the tool's `timeout`, once the client knows its id. Each call starts a new conversation.
 
@@ -363,10 +399,61 @@ failure or a cancellation, or a retrying wrapper. The message is then sent again
 call's `idempotencyKey`. Only a remote agent that checks the id notices the repeat, and A2A does not require it to. Keep
 that in mind for an agent that does something which must not happen twice, such as a refund.
 
+### Let the remote agent's questions pause the run
+
+By default a remote agent cannot pause your run: a run that nobody answers would wait for good. Where somebody can
+answer, say what may pause it:
+
+```scala
+import org.llm4s.agent.a2a._
+import org.llm4s.agent.graph.tool.AgentTool
+
+def orders(client: A2aClient): AgentTool[A2aTool.Args] =
+  A2aTool(
+    client,
+    name = "ask_orders",
+    description = "Asks the order service's agent about an order. Give the order number.",
+    pauseOn = Set(A2aPause.Question, A2aPause.SignIn)
+  )
+```
+
+The run then ends as `AgentStatus.Suspended`, and its `questions` hold an `A2aRequest`. Resume the run with the answer,
+and it goes to the same remote task:
+
+```scala
+import org.llm4s.agent.{ Agent, AgentResult, AgentStatus }
+import org.llm4s.agent.a2a._
+import org.llm4s.types.Result
+import upickle.default.read
+
+def resumed(agent: Agent, result: AgentResult, ask: String => String): Result[AgentResult] = result.status match
+  case AgentStatus.Suspended(suspension) =>
+    val answers = suspension.questions.map { (id, asked) =>
+      read[A2aRequest](asked.question) match
+        case question: A2aQuestion => result.reply(id, ask(question.prompt))
+        case signIn: A2aSignIn     => result.reply(id, ask(signIn.instructions) == "done")
+    }
+    agent.resume(result.threadId, answers.toMap)
+  case _ => Right(result)
+```
+
+- **A question** takes a string, sent as text, or any other JSON, sent as data. An approval of an llm4s agent is a
+  question too, and needs the JSON; `data` lists what it waits for. An approval that another agent writes as plain text
+  looks like any question, so without `A2aPause.Question` the model sees it.
+- **A sign-in** takes `true` once the person has signed in, and `false` to give up and cancel the remote task. What you
+  resume with is never sent, but it is stored with the thread: do not put a credential there.
+- **Who may answer** is your application's to check, as with the client.
+- **A restart.** The pause lasts as long as the thread's `Checkpointer` does, so it takes a durable one to outlive the
+  process. Build the same agent again, with a tool of the same name over a client of the same remote agent; a client of
+  another one refuses the answer. A repeated answer has the same `messageId`, and is as good as the client's: best
+  effort.
+- **Giving up.** A thread you abandon leaves the remote task waiting. Call `client.cancel(request.taskId)`.
+- A question of more than 64 KiB does not pause the run; its task is cancelled.
+
 ## Not yet supported
 
 This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). Push notifications, the extended card,
-security requirements of a single skill, file parts and the REST and gRPC bindings are not supported; and answering a
-remote agent's questions, with `A2aClient` or through `A2aTool`, is a later slice, as is a remote agent as a subagent. The
+security requirements of a single skill, file parts and the REST and gRPC bindings are not supported; a
+remote agent as a subagent is a later slice. The
 [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
 plan.

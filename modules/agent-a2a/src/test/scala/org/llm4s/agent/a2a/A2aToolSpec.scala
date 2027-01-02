@@ -141,7 +141,7 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     }
   }
 
-  "A remote agent that asks for input" should "have its task cancelled, and the model sees that it asked" in {
+  "A remote agent that asks for input" should "have its task cancelled, and the model sees that somebody has to approve" in {
     val deploy = SpecTools.tool("deploy")((_, _) => ToolOutcome.success(ToolContent.Json(ujson.Str("deployed"))))
     val asking = AgentFixture.built(
       Agent
@@ -150,7 +150,7 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
         .withMiddleware(new ApprovalMiddleware(_ => Some("review it")))
     )
     withClient(asking) { (client, served) =>
-      (new Caller(client).result() should include).regex("asked for input, which this call cannot give: .*needs input")
+      new Caller(client).result() should include("needs somebody's approval, which this call cannot give")
       served.methods.asScala shouldBe Seq("SendStreamingMessage", "CancelTask")
     }
   }
@@ -204,7 +204,7 @@ class A2aToolSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     val cases = Seq(
       ("failed", new Scripted(whole(task("FAILED", Some("no such order")))), "no such order", once),
       ("rejected", new Scripted(whole(task("REJECTED"))), "TASK_STATE_REJECTED", once),
-      ("sign-in", new Scripted(whole(task("AUTH_REQUIRED"))), "waits for a sign-in", once :+ "CancelTask"),
+      ("sign-in", new Scripted(whole(task("AUTH_REQUIRED"))), "needs somebody to sign in", once :+ "CancelTask"),
       ("lost", new Scripted(whole(task("WORKING"))), "gave no answer", once ++ Seq("GetTask", "CancelTask")),
       ("not reached", new Scripted(), "connection refused", once)
     )
