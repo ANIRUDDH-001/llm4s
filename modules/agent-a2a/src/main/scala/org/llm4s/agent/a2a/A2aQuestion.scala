@@ -4,6 +4,19 @@ import org.llm4s.annotation.Experimental
 import upickle.default.ReadWriter
 
 /**
+ * What a remote agent waits for before it goes on with a task: an [[A2aQuestion]] or an [[A2aSignIn]]. [[A2aTool]] asks
+ * it when it pauses a run.
+ */
+@Experimental
+sealed trait A2aRequest derives ReadWriter:
+
+  /** The endpoint of the agent that asks. */
+  def agent: String
+
+  /** The task that waits. */
+  def taskId: String
+
+/**
  * What a remote agent asks before it goes on with a task (`INPUT_REQUIRED`). [[A2aClient.answer]] answers it.
  *
  * It can be stored and answered by another process: it holds no credential. Another party wrote the prompt, the data
@@ -25,7 +38,16 @@ final case class A2aQuestion private[a2a] (
   questionId: Option[String],
   prompt: String,
   data: Vector[ujson.Value]
-) derives ReadWriter
+) extends A2aRequest
+    derives ReadWriter:
+
+  /** Whether an llm4s agent asks somebody to approve a call here. Another agent's approval cannot be told from a question. */
+  private[a2a] def asksApproval: Boolean =
+    def approval(interrupt: ujson.Value): Boolean = interrupt.objOpt.exists { fields =>
+      val own = fields.get("kind").flatMap(_.strOpt).contains(InterruptKind.Approval.wire)
+      own || fields.get("request").exists(approval) // a subagent's
+    }
+    data.exists(_.objOpt.flatMap(_.get("interrupts")).flatMap(_.arrOpt).exists(_.exists(approval)))
 
 /**
  * What a remote agent needs somebody to sign in for before it goes on with a task (`AUTH_REQUIRED`).
@@ -46,7 +68,8 @@ final case class A2aSignIn private[a2a] (
   contextId: Option[String],
   requestId: Option[String],
   instructions: String
-) derives ReadWriter
+) extends A2aRequest
+    derives ReadWriter
 
 /** The answer to an [[A2aQuestion]]. */
 @Experimental

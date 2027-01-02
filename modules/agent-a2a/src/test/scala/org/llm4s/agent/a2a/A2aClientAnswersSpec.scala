@@ -1,16 +1,13 @@
 package org.llm4s.agent.a2a
 
-import org.llm4s.error.{ CancelledError, LLMError, NetworkError, TimeoutError, ValidationError }
-import org.llm4s.http.{ HttpBody, HttpRequest, HttpResponse, Llm4sHttpClient, StreamingHttpResponse }
+import org.llm4s.error.{ CancelledError, LLMError, TimeoutError, ValidationError }
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import upickle.default.{ read, write }
 
-import java.io.ByteArrayInputStream
-import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.{ ConcurrentLinkedDeque, CopyOnWriteArrayList }
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters._
@@ -18,61 +15,7 @@ import scala.jdk.CollectionConverters._
 /** How [[A2aClient]] goes on with a remote task that waits for its caller: a question answered, a sign-in done. */
 class A2aClientAnswersSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
 
-  private val Url = "https://agents.example.com"
-
-  /** An agent that replies with `script`, one entry for each JSON-RPC request; the last one is repeated. */
-  final private class Remote(script: (() => Result[StreamingHttpResponse])*) extends Llm4sHttpClient:
-    private val left = new ConcurrentLinkedDeque(script.asJava)
-    val requests     = new CopyOnWriteArrayList[ujson.Value]()
-    def send(request: HttpRequest): Result[StreamingHttpResponse] =
-      if request.url.endsWith(A2aAgentCard.WellKnownPath) then Right(json(card(request.url)))
-      else
-        request.body match
-          case HttpBody.Text(text) => requests.add(ujson.read(text))
-          case other               => fail(s"expected a text body, got $other")
-        (if left.size > 1 then left.poll() else left.peek()) ()
-    def methods: Seq[String] = requests.asScala.toSeq.map(_("method").str)
-    def client(options: A2aClientOptions = A2aClientOptions.default, url: String = Url): A2aClient =
-      A2aClient.connect(url, this, options).fold(e => fail(e.message), identity)
-
-  private def card(url: String): ujson.Value = ujson.Obj(
-    "name"        -> "Helper",
-    "description" -> "Helps",
-    "supportedInterfaces" -> ujson.Arr(
-      ujson.Obj(
-        "url"             -> url.replace(A2aAgentCard.WellKnownPath, "/a2a"),
-        "protocolBinding" -> "JSONRPC",
-        "protocolVersion" -> "1.0"
-      )
-    ),
-    "capabilities" -> ujson.Obj("streaming" -> true)
-  )
-
-  private def json(value: ujson.Value): StreamingHttpResponse =
-    HttpResponse(200, ujson.write(value), Map("content-type" -> Seq("application/json"))).toStreaming
-  private def result(value: ujson.Value): ujson.Obj = ujson.Obj("jsonrpc" -> "2.0", "id" -> 1, "result" -> value)
-
-  private def text(value: String): ujson.Obj      = ujson.Obj("text" -> value)
-  private def data(value: ujson.Value): ujson.Obj = ujson.Obj("data" -> value, "mediaType" -> "application/json")
-
-  /** The task `t1` in `state`, whose status message has the id `says` and `parts`. */
-  private def task(state: String, says: String, parts: ujson.Value*): ujson.Obj =
-    val message = ujson.Obj("role" -> "ROLE_AGENT", "parts" -> parts)
-    if says.nonEmpty then message("messageId") = says
-    ujson.Obj(
-      "id"        -> "t1",
-      "contextId" -> "c1",
-      "status"    -> ujson.Obj("state" -> s"TASK_STATE_$state", "message" -> message)
-    )
-
-  // the replies: a task as `GetTask` gives it, a stream of its changes, a JSON-RPC error, a lost connection
-  private def now(task: ujson.Obj)(): Result[StreamingHttpResponse] = Right(json(result(task)))
-  private def stream(tasks: ujson.Obj*)(): Result[StreamingHttpResponse] =
-    val body = tasks.map(t => A2aSse.frame(ujson.write(result(ujson.Obj("task" -> t))))).mkString.getBytes(UTF_8)
-    Right(StreamingHttpResponse(200, new ByteArrayInputStream(body), Map("content-type" -> Seq("text/event-stream"))))
-  private def refusal(code: Int)(): Result[StreamingHttpResponse] =
-    Right(json(ujson.Obj("jsonrpc" -> "2.0", "id" -> 1, "error" -> ujson.Obj("code" -> code, "message" -> "no"))))
-  private def reset(): Result[StreamingHttpResponse] = Left(NetworkError("connection reset", None, Url))
+  import A2aScripted.*
 
   private val which = task("INPUT_REQUIRED", "m1", text("Which order?"), data(ujson.Obj("orders" -> ujson.Arr(17, 18))))
   private val when  = task("INPUT_REQUIRED", "m2", text("Which day?"))

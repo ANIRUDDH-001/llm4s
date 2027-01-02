@@ -338,9 +338,17 @@ an endpoint for one tenant.
   on it. A call that runs again (`recover`, a retrying wrapper) sends it again with the same `messageId`, the call's
   `idempotencyKey` (spec 3.3.1), which only an agent that checks the id will notice.
 - **No task is left behind.** Cancelling the run or passing the tool's timeout interrupts the call, and the client sends
-  `CancelTask`. The tool sends it for a task that broke off, or waits for input or a sign-in, as well.
-- **`INPUT_REQUIRED` is an error for now,** with the question in it. Raising it as a question in the calling thread is the
-  next step; until then a task that nobody can answer must not wait.
+  `CancelTask`. The tool sends it for a task that broke off, or that waits for what the run may not pause for, as well.
+- **The application decides whether a run may pause** (`pauseOn`, nothing by default). llm4s cannot see whether anybody is
+  there to answer, and a remote agent must not stop a workflow that did not expect it. Without the pause the model reads
+  a plain question, and can call again with the answer. It does not read an approval or a sign-in, so that it is not
+  invited to say "yes" itself.
+- **A pause is the tool's own question** (`AgentTool.Asking`), not a callback that waits: a callback holds a thread, and
+  is lost in a restart. The stored `A2aRequest` holds the agent's URL and the task's id, and never a credential. What
+  resumes a sign-in is not sent.
+- **An answer only goes to the task that asked,** through a client of the same agent, with the resume's
+  `effectKey` as its `messageId`. An answer that runs again keeps its id. That is best effort, as in the client.
+- **One question holds at most 64 KiB,** since every checkpoint of the thread stores it.
 - **Each call is a conversation of its own.** Keeping one across calls needs the `contextId` in the thread's state, and a
   choice of who may continue it.
 
